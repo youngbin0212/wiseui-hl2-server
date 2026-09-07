@@ -97,26 +97,30 @@ def compute_init_pose():
     return pose.reshape(16).tolist()
 
 
-def compute_init_pose_box(box, text=None):
+def compute_init_pose_box(box):
     """크롭 등록 경로 — POST /init_box 용. device 가 준 정규화 box[cx,cy,w,h] (0~1) →
     hl2ss grab → FP /register_with_box (내부에서 SAM3 box 프롬프트로 mask 생성).
-    text 는 옵션(box 안 객체를 더 정확히 segment). 좌표변환 없음 — box 는 해상도 무관 정규화."""
+    좌표변환 없음 — box 는 해상도 무관 정규화."""
     if not (isinstance(box, (list, tuple)) and len(box) == 4):
         raise ValueError(f"box must be [cx,cy,w,h] normalized 0~1, got {box}")
     rgb, depth_mm, K = _grab_frame()
     cv2.imwrite(os.path.join(OUT, "init_rgb.png"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-    print(f"[init_server] box={['%.3f' % v for v in box]} text={text!r}")
+    print(f"[init_server] box={['%.3f' % v for v in box]}")
 
     payload = {"rgb": encode_png(rgb), "depth": encode_png(depth_mm),
                "K": K, "box": [float(v) for v in box], "iteration": INIT_ITER}
-    if text:
-        payload["text"] = str(text)
     r = requests.post(f"{FP_URL}/register_with_box", json=payload, timeout=120)
     r.raise_for_status()
     resp = r.json()
     pose = np.array(resp["pose"], float).reshape(4, 4)
     print(f"[init_server] pose:\n{pose}")
     return pose.reshape(16).tolist()
+
+
+def handle_init_box_request(body):
+    """Handle a device box request without accepting a semantic object prompt."""
+    box = body.get("box")
+    return compute_init_pose_box(box)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -140,19 +144,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n).decode()) if n else {}
-            box = body.get("box")
-            # text 기본값 = OBJ_TEXT("book"). 기기가 text 를 안 보내도 SAM3 에 text 를 준다.
-            #   근거(2026-07-22 실측): 박스 단독 프롬프트는 어수선한 장면에서 카오스
-            #   (20px 밀리면 마스크가 배경 링으로 붕괴, 채움률 27%). text 를 넣으면 견고(88%).
-            #   박스의 역할은 정밀 조준이 아니라 '어느 물체인지' 판별 → 축방향 밀림엔 관대.
-            #   INIT_TEXT_ONLY=1 이면 box 를 버리고 text 만으로 등록(가장 깨끗한 마스크, 단일 객체용).
-            text = body.get("text") or OBJ_TEXT
-            if os.environ.get("INIT_TEXT_ONLY", "0") == "1":
-                print(f"[init_server] /init_box: TEXT-ONLY (box 무시) text={text!r}")
-                pose = compute_init_pose()  # text 경로: /register (box 없음)
-            else:
-                print(f"[init_server] /init_box: box+text text={text!r}")
-                pose = compute_init_pose_box(box, text)
+            print("[init_server] /init_box: BOX-ONLY")
+            pose = handle_init_box_request(body)
             self._send(200, {"ok": True, "pose": pose})
         except Exception as e:
             print(f"[init_server] FAIL: {type(e).__name__}: {e}")
