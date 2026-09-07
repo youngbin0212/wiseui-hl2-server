@@ -1,12 +1,13 @@
 """
 트랙B-A 시퀀싱: wiseui FP 초기 pose 엔드포인트 (PC). 트랙A 그대로 재사용.
 
-wiseui(기기)가 GET /init 하면:
+wiseui(기기)가 초기 자세를 요청하면:
   1. wiseui hl2ss(192.168.0.16)에서 PV+depth 한 프레임 grab (hl2_capture)
      (이때 wiseui 는 hl2ss PV+depth ON, PhotoCapture OFF 상태)
-  2. SAM3(text=book) → mask
+  2. POST /init_box: gaze 중심 + depth로 객체 박스를 자동 추정 → SAM3 box mask
+     GET /init: 기존 text prompt 경로 유지
   3. fp_server_gxr(8000) /register → ob_in_cam pose
-  4. {"ok":true,"pose":[16 row-major]} 반환 → wiseui 가 hl2ss 끄고 PhotoCapture 로 추적
+  4. raw FP pose와 object-local render correction 반환 → SRT3D 추적과 렌더 보정을 분리
 재투영/좌표변환 없음 — FP pose 가 hl2ss PV 카메라 기준 ob_in_cam, srt3d 도 같은 PV 카메라.
 
 사전: sam3_server(WSL:5556) + fp_server_gxr(Docker:8000, joke_book) + 이 스크립트(my_base).
@@ -25,6 +26,7 @@ import requests
 from PIL import Image
 
 from hl2_capture import HL2Capture
+from depth_box import align_pose_to_support_plane, estimate_box_from_depth
 
 HL2_HOST = os.environ.get("HL2_HOST", "192.168.0.16")
 FP_URL = os.environ.get("FP_URL", "http://localhost:8000")
@@ -34,6 +36,10 @@ PORT = int(os.environ.get("INIT_PORT", "8002"))
 # FP register refine 반복 수. 재빌드 없이 튜닝: 초기 자세 밀림 진단용(refiner vs 미수렴 판별).
 #   INIT_ITER=1  → depth 초기값에 가까움 / INIT_ITER=15 → 더 수렴. 기본 5.
 INIT_ITER = int(os.environ.get("INIT_ITER", "5"))
+DEPTH_AUTO_BOX = os.environ.get("DEPTH_AUTO_BOX", "1") == "1"
+SUPPORT_PLANE_ALIGN = os.environ.get("SUPPORT_PLANE_ALIGN", "1") == "1"
+MODEL_SUPPORT_AXIS = int(os.environ.get("MODEL_SUPPORT_AXIS", "0"))
+SUPPORT_PLANE_MAX_DEG = float(os.environ.get("SUPPORT_PLANE_MAX_DEG", "35"))
 OUT = os.path.join(os.path.dirname(__file__), "out")
 os.makedirs(OUT, exist_ok=True)
 
@@ -98,23 +104,59 @@ def compute_init_pose():
 
 
 def compute_init_pose_box(box):
-    """크롭 등록 경로 — POST /init_box 용. device 가 준 정규화 box[cx,cy,w,h] (0~1) →
-    hl2ss grab → FP /register_with_box (내부에서 SAM3 box 프롬프트로 mask 생성).
-    좌표변환 없음 — box 는 해상도 무관 정규화."""
+    """기기 gaze 중심과 정렬 depth로 객체 박스를 추정한 뒤 FP에 등록한다.
+
+    기기 box의 폭과 높이는 depth 추정 실패 시 안전한 fallback으로 사용한다.
+    """
     if not (isinstance(box, (list, tuple)) and len(box) == 4):
         raise ValueError(f"box must be [cx,cy,w,h] normalized 0~1, got {box}")
     rgb, depth_mm, K = _grab_frame()
     cv2.imwrite(os.path.join(OUT, "init_rgb.png"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-    print(f"[init_server] box={['%.3f' % v for v in box]}")
+    requested_box = [float(v) for v in box]
+    if DEPTH_AUTO_BOX:
+        selected_box, box_info = estimate_box_from_depth(depth_mm, K, requested_box)
+    else:
+        selected_box = requested_box
+        box_info = {"source": "requested", "reason": "disabled", "plane_removed": False}
+    print(
+        f"[init_server] requested_box={['%.3f' % v for v in requested_box]} "
+        f"selected_box={['%.3f' % v for v in selected_box]} depth_box={box_info}"
+    )
 
     payload = {"rgb": encode_png(rgb), "depth": encode_png(depth_mm),
-               "K": K, "box": [float(v) for v in box], "iteration": INIT_ITER}
+               "K": K, "box": selected_box, "iteration": INIT_ITER}
     r = requests.post(f"{FP_URL}/register_with_box", json=payload, timeout=120)
     r.raise_for_status()
     resp = r.json()
-    pose = np.array(resp["pose"], float).reshape(4, 4)
-    print(f"[init_server] pose:\n{pose}")
-    return pose.reshape(16).tolist()
+    tracking_pose = np.array(resp["pose"], float).reshape(4, 4)
+    aligned_pose = tracking_pose.copy()
+    plane_normal = box_info.get("plane_normal_camera")
+    plane_fraction = float(box_info.get("plane_inlier_fraction", 0.0))
+    if SUPPORT_PLANE_ALIGN and plane_normal is not None and plane_fraction >= 0.45:
+        aligned_pose, align_info = align_pose_to_support_plane(
+            tracking_pose,
+            plane_normal,
+            support_axis=MODEL_SUPPORT_AXIS,
+            max_degrees=SUPPORT_PLANE_MAX_DEG,
+        )
+    else:
+        align_info = {
+            "applied": False,
+            "reason": "disabled_or_unreliable_plane",
+            "plane_inlier_fraction": plane_fraction,
+        }
+    # Keep SRT3D on FoundationPose's raw contour-friendly solution.  Applying
+    # the plane-aligned pose only at reset lets RGB tracking rotate it back on
+    # the next frame.  The object-local correction below can instead be
+    # post-multiplied onto every tracked pose by the client.
+    render_correction = np.linalg.inv(tracking_pose) @ aligned_pose
+    print(f"[init_server] support_plane_align={align_info}")
+    print(f"[init_server] tracking_pose:\n{tracking_pose}")
+    print(f"[init_server] render_correction:\n{render_correction}")
+    return {
+        "pose": tracking_pose.reshape(16).tolist(),
+        "render_correction": render_correction.reshape(16).tolist(),
+    }
 
 
 def handle_init_box_request(body):
@@ -145,8 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n).decode()) if n else {}
             print("[init_server] /init_box: BOX-ONLY")
-            pose = handle_init_box_request(body)
-            self._send(200, {"ok": True, "pose": pose})
+            result = handle_init_box_request(body)
+            self._send(200, {"ok": True, **result})
         except Exception as e:
             print(f"[init_server] FAIL: {type(e).__name__}: {e}")
             self._send(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
@@ -163,7 +205,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"[init_server] HL2={HL2_HOST} FP={FP_URL} SAM={SAM_ADDR} text='{OBJ_TEXT}'")
-    print(f"[init_server] GET /init (text='{OBJ_TEXT}')  |  POST /init_box (crop box)  "
+    print(f"[init_server] HL2={HL2_HOST} FP={FP_URL} SAM={SAM_ADDR} "
+          f"text='{OBJ_TEXT}' depth_auto_box={DEPTH_AUTO_BOX} "
+          f"support_plane_align={SUPPORT_PLANE_ALIGN} axis={MODEL_SUPPORT_AXIS}")
+    print(f"[init_server] GET /init (text='{OBJ_TEXT}')  |  "
+          f"POST /init_box (gaze seed + depth auto-box)  "
           f"on 0.0.0.0:{PORT}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
