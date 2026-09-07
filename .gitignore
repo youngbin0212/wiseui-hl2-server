@@ -1,0 +1,59 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.claude/
+*.pfx
+*.pem
+*.key
+
+# Device and runtime data
+calibration/
+out/
+probe_out/
+diag_captures/
+captures/
+datasets/
+data/
+logs/
+
+# Model weights and exports
+checkpoints/
+models/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.engine
+*.tar
+*.tar.gz
+*.zip
+
+# Python and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Generated packages and build output
+build/
+dist/
+*.egg-info/
+AppPackages/
+*.msix
+*.appx
+*.unitypackage
+
+# Local diagnostics
+artifacts/
+validation/
+*.log
+*.png
+*.jpg
+*.jpeg
+*.npy
+*.npz
