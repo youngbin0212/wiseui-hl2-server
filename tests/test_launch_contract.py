@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -15,16 +16,18 @@ SCRIPTS = (
 
 
 def _environment() -> dict[str, str]:
+    workspace = ROOT.parents[1]
+    dependencies = workspace / "dependencies"
     env = os.environ.copy()
     env.update(
         {
-            "WISEUI_HL2_ROOT": "D:/ProjectsTracking/wiseui-hl2",
-            "WISEUI_HL2_DEPENDENCY_ROOT": "D:/ProjectsTracking",
-            "WISEUI_WINDOWS_PYTHON": "D:/Programs/anaconda3/envs/my_base/python.exe",
+            "WISEUI_HL2_ROOT": str(workspace),
+            "WISEUI_HL2_DEPENDENCY_ROOT": str(dependencies),
+            "WISEUI_WINDOWS_PYTHON": sys.executable,
             "HL2_HOST": "192.0.2.16",
-            "HL2_CALIBRATION_DIR": "D:/ProjectsTracking/hl2_pipeline/calibration",
-            "SAM3_CHECKPOINT": "D:/ProjectsTracking/sam3/checkpoints/sam3.1_multiplex.pt",
-            "FP_MESH": "D:/ProjectsTracking/FoundationPose/my_data/joke_book/textured_meshes/joke_book_hl2c.obj",
+            "HL2_CALIBRATION_DIR": str(workspace / "artifacts" / "calibration" / "hololens2"),
+            "SAM3_CHECKPOINT": str(workspace / "artifacts" / "models" / "sam3" / "sam3.1_multiplex.pt"),
+            "FP_MESH": str(dependencies / "FoundationPose" / "my_data" / "joke_book" / "textured_meshes" / "joke_book_hl2c.obj"),
         }
     )
     return env
