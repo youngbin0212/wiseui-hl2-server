@@ -44,7 +44,7 @@ logging.basicConfig(
 # 로컬 SAM3.1 체크포인트 경로
 CHECKPOINT = os.environ.get(
     "SAM3_CHECKPOINT",
-    "/mnt/d/ProjectsTracking/sam3/checkpoints/sam3.1_multiplex.pt",
+    os.path.join(os.getcwd(), "checkpoints", "sam3.1_multiplex.pt"),
 )
 BIND_ADDR = os.environ.get("SAM3_BIND_ADDR", "tcp://0.0.0.0:5556")
 

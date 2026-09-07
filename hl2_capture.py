@@ -68,8 +68,11 @@ class HL2Capture:
         self.pv_fps = pv_fps
         self.max_depth = max_depth
         # 캘리브레이션은 없으면 hl2ss 가 디바이스에서 받아 여기에 캐시한다.
-        self.calibration_path = calibration_path or os.path.join(
-            os.path.dirname(__file__), "calibration")
+        self.calibration_path = (
+            calibration_path
+            or os.environ.get("HL2_CALIBRATION_DIR")
+            or os.path.join(os.path.dirname(__file__), "calibration")
+        )
         os.makedirs(self.calibration_path, exist_ok=True)
 
         self._sink_pv = None
