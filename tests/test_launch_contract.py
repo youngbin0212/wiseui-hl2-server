@@ -67,6 +67,10 @@ def test_launch_scripts_resolve_required_process_boundaries() -> None:
     assert "PORT=5556" in sam3
     assert "sam3.1_multiplex.pt" in sam3
     assert "/integrations/sam3/sam3_server.py" in sam3
+    sam3_launcher = (ROOT / "scripts" / "run_sam3.ps1").read_text(encoding="utf-8")
+    assert "& $wsl -e wslpath" in sam3_launcher
+    assert "SAM3_CONDA_EXE" in sam3_launcher
+    assert "$HOME/miniconda3/bin/conda" in sam3_launcher
 
     foundationpose = _check("run_foundationpose.ps1")
     assert "PORT=8000" in foundationpose
