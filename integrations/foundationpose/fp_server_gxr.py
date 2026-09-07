@@ -99,6 +99,39 @@ _zmq_addr: str = os.environ.get("SAM3_SERVER_ADDR", "tcp://host.docker.internal:
 
 
 # ─────────────────── Init / inference ───────────────────
+def _find_texture_path(mesh_file: str):
+    """Resolve map_Kd through the OBJ's mtllib declaration, with stem fallbacks."""
+    mesh_dir = os.path.dirname(os.path.abspath(mesh_file))
+    mtl_files = []
+    try:
+        with open(mesh_file, "r", errors="ignore") as obj:
+            for line in obj:
+                if line.strip().lower().startswith("mtllib "):
+                    declared = line.split(None, 1)[1].strip().strip('"')
+                    mtl_files.append(os.path.join(mesh_dir, declared))
+    except OSError:
+        pass
+    mtl_files.append(os.path.splitext(mesh_file)[0] + ".mtl")
+    seen = set()
+    for mtl in mtl_files:
+        normalized = os.path.abspath(mtl)
+        if normalized in seen or not os.path.exists(normalized):
+            continue
+        seen.add(normalized)
+        try:
+            with open(normalized, "r", errors="ignore") as material:
+                for line in material:
+                    if line.strip().lower().startswith("map_kd "):
+                        declared = line.split(None, 1)[1].strip().strip('"')
+                        texture = os.path.join(os.path.dirname(normalized), declared)
+                        if os.path.exists(texture):
+                            return texture
+        except OSError:
+            continue
+    fallback = os.path.splitext(mesh_file)[0] + ".png"
+    return fallback if os.path.exists(fallback) else None
+
+
 def init_estimator(mesh_file: str) -> None:
     """FoundationPose estimator를 메모리에 올림. 시작 시 한 번."""
     global _est, _mesh, _bbox, _to_origin
@@ -116,16 +149,7 @@ def init_estimator(mesh_file: str) -> None:
         img = getattr(getattr(_mesh.visual, "material", None), "image", None)
         tiny = (img is None) or (max(img.size) <= 4)
         if isinstance(_mesh.visual, _TV.TextureVisuals) and tiny:
-            texp = None
-            mtl = os.path.splitext(mesh_file)[0] + ".mtl"
-            if os.path.exists(mtl):
-                for line in open(mtl, "r", errors="ignore"):
-                    if line.strip().lower().startswith("map_kd"):
-                        texp = os.path.join(os.path.dirname(mesh_file), line.split(None, 1)[1].strip())
-                        break
-            if texp is None or not os.path.exists(texp):
-                cand = os.path.splitext(mesh_file)[0] + ".png"   # obj 이름.png 폴백
-                texp = cand if os.path.exists(cand) else None
+            texp = _find_texture_path(mesh_file)
             if texp:
                 _mesh.visual.material.image = _PImg.open(texp).convert("RGB")
                 logging.info(f"★ texture fixed: {texp} -> {_mesh.visual.material.image.size}")
